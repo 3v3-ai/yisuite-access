@@ -29,6 +29,14 @@ describe('token verification against a real JWKS endpoint', () => {
     expect(p).toMatchObject({ user_id: 66, org_id: 5, org_role: 'owner', plan_key: 'standard', plan_status: 'active' });
   });
 
+  it("a 3v3 admin is a platform admin, and the app token's ver is the access version", async () => {
+    const v = remoteVerifier('yimport', jwksUrl);
+    const p = personFromClaims(await v.verify(await sign({ plat: 'platform-admin', adm: true, ver: 7 })) as any);
+    expect(p).toMatchObject({ platform_role: 'platform-admin', acc_ver: 7 });
+    expect(personFromClaims(await v.verify(await sign({ ver: 7, acc_ver: 8 })) as any).acc_ver).toBe(8);
+    expect(personFromClaims(await v.verify(await sign()) as any).acc_ver).toBeNull();
+  });
+
   it('refuses another audience, another issuer, an expired token and a foreign key', async () => {
     const v = remoteVerifier('yimport', jwksUrl);
     await expect(v.verify(await sign({}, privateKey, { aud: 'yincome' }))).rejects.toThrow();

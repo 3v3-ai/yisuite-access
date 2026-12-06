@@ -1,0 +1,9 @@
+{
+  "bundles": [{ "key": "core", "name": "Documents" }, { "key": "bulk", "name": "Bulk tools" }],
+  "features": [
+    { "key": "docs.read", "name": "Read documents", "bundle": "core" },
+    { "key": "docs.scan", "name": "Scan a document", "bundle": "core" },
+    { "key": "docs.bulk_export", "name": "Bulk export", "bundle": "bulk" }
+  ],
+  "limits": [{ "key": "docs_per_month", "name": "Documents a month", "unit": "document", "period": "month", "default": 0 }]
+}

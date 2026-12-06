@@ -5,6 +5,7 @@ export const NO_APP_ACCESS = 'NO_APP_ACCESS';
 export const ORG_READ_ONLY = 'ORG_READ_ONLY';
 export const ORG_LOCKED = 'ORG_LOCKED';
 export const PLAN_FEATURE = 'PLAN_FEATURE';
+export const FEATURE_READ_ONLY = 'FEATURE_READ_ONLY';
 export const SEAT_LIMIT = 'SEAT_LIMIT';
 export const QUOTA_EXCEEDED = 'QUOTA_EXCEEDED';
 export const NO_WORKSPACE_ACCESS = 'NO_WORKSPACE_ACCESS';

@@ -1,5 +1,8 @@
 # yisuite-access
 
+> Lives in the 3v3 (Eve) repo at `yisuite-access/`, next to the service that issues the tokens it reads. Apps copy the shape
+> (`AppModel`, `ent` claim, `contracts/*.json`) or install it from this folder; Eve's `ent` claim shape is `entv: 1`.
+
 One way for every Yisuite app to decide who may do what. **Eve decides** (who the person is, which
 organization they act for, what that organization's plan allows, which workspaces they may open);
 **the app enforces** it, the same way in every app, with a few lines instead of its own login,
@@ -10,6 +13,10 @@ user table and role table.
 | Verify Eve's RS256 tokens against Eve's public keys (JWKS) | `TokenVerifier` | `remoteVerifier` |
 | The six-check decision with stable refusal codes | `decide` | `decide` |
 | Ask Eve for the person's access (cached; stale if Eve is down, never "allow") | `AccessCore` | `YisuiteAccess` |
+| A plan refusal says whether this person may buy (`can_buy`: Buy vs "Ask your Owner") | `AccessCore.decide` | `decideFor` |
+| Publish the catalogue (`PUT /api/access/catalog`, scope `catalog:write`) | `EveClient.publish_catalog` | `EveClient.publishCatalog` |
+| Report usage against limits (`POST /api/access/usage`, scope `usage:write`) | `EveClient.report_usage` | `EveClient.reportUsage` |
+| Eve's access check for one company (`allowed`, `ent`, `can_buy`) | `EveClient.check` | `EveClient.check` |
 | Default-deny gate + `require(feature, workspace)` | Flask `YisuiteAccess`, FastAPI `YisuiteAccessFastAPI` | Express `YisuiteAccess` |
 | Eve's signed change events, applied once | `/_yisuite/events` | `/_yisuite/events` |
 | One-time hand-off code into a session | `/_yisuite/handoff` | `/_yisuite/handoff` |
@@ -35,7 +42,9 @@ Rules that are only prefixes and lists can use `TableModel` (same table in both 
 
 1 caller, 2 org, 3 plan (Eve's `ent` claim when present: the company's bundles, added / removed keys, limits,
 `live` / `read_only` / `locked`; else the plan key through `AppModel.plan_bundles`), 4 workspace, 5 state (ready open,
-suspended read-only, others hidden), 6 feature (role keys, level: viewer = read-only). The first
+suspended read-only, others hidden), 6 feature (the person's feature set Eve sends for that workspace: their role
+and the Permissions tab, cut to the plan, `*` = every key; only an Eve that sends no `feature_sets` falls back to
+`AppModel.role_keys`. Level viewer = read-only; a level Eve leaves out is viewer). The first
 refusal wins; anything unknown (plan, status, key) is refused and named `UNKNOWN_<THING>`.
 Codes: `NO_CALLER NO_ORG NO_APP_ACCESS ORG_READ_ONLY ORG_LOCKED PLAN_FEATURE SEAT_LIMIT
 QUOTA_EXCEEDED NO_WORKSPACE_ACCESS WORKSPACE_READ_ONLY WORKSPACE_UNAVAILABLE FEATURE_ACCESS_DENIED`.

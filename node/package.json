@@ -1,6 +1,6 @@
 {
   "name": "@yisuite/access",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "One way for every Yisuite app to decide who may do what (Eve decides; apps enforce).",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -26,5 +26,8 @@
     "express": "^4.21.2",
     "typescript": "^5.7.2",
     "vitest": "^4.1.12"
+  },
+  "bin": {
+    "yisuite-access-check-manifest": "dist/checkManifest.js"
   }
 }
