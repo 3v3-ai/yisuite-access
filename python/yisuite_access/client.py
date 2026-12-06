@@ -137,3 +137,12 @@ class EveClient:
         if counts:
             body['counts'] = counts
         return self._ok(self._request('POST', '/api/access/suite-events', json=body))
+
+    def check(self, user_id: int, tenant: str) -> Optional[dict]:
+        """GET /api/internal/iam/access: Eve's check for one company (allowed, role, read_only, ent, can_buy)."""
+        return self._ok(self._request('GET', '/api/internal/iam/access', params={'user_id': int(user_id), 'tenant': tenant}))
+
+    def report_decisions(self, rows: list) -> None:
+        """Counts of what the library allowed and refused: [{org_id, feature, outcome, count}]."""
+        if rows:
+            self._ok(self._request('POST', '/api/access/feature-decisions', json={'decisions': rows}))

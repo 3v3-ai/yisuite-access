@@ -46,10 +46,10 @@ class YisuiteAccess(AccessCore):
             g._ys_person = self.person(self._token())
         return g._ys_person
 
-    def decide_here(self, feature_keys, workspace_key=None, workspace_required=True) -> Decision:
+    def decide_here(self, feature_keys, workspace_key=None, workspace_required=True, writes=None) -> Decision:
         from flask import request
         return self.decide(self.current_person(), list(feature_keys), request.method, request.path,
-                           workspace_key, workspace_required)
+                           workspace_key, workspace_required, writes)
 
     def public(self, reason: str):
         def deco(fn):
@@ -57,14 +57,20 @@ class YisuiteAccess(AccessCore):
             return fn
         return deco
 
-    def require(self, feature, workspace: Optional[Callable[[], Optional[str]]] = None, level: Optional[str] = None):
+    def require_feature(self, feature: str, writes: bool = False, workspace: Optional[Callable[[], Optional[str]]] = None):
+        """Guard a route by one feature; `writes`: it creates or changes data."""
+        return self.require(feature, workspace, writes=writes)
+
+    def require(self, feature, workspace: Optional[Callable[[], Optional[str]]] = None, level: Optional[str] = None,
+                writes: Optional[bool] = None):
         keys = [feature] if isinstance(feature, str) else list(feature)
 
         def deco(fn):
             @wraps(fn)
             def wrapper(*a, **kw):
                 from flask import g
-                d = self.decide_here(keys, workspace() if workspace else None, workspace_required=workspace is not None)
+                d = self.decide_here(keys, workspace() if workspace else None, workspace_required=workspace is not None,
+                                     writes=writes)
                 if not d.allowed:
                     return self._refuse(d.refusal)
                 g.access = d

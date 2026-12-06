@@ -46,6 +46,11 @@ PEOPLE = {
     'owner ent read only': person(ent={'b': ['core', 'banking'], 'add': [], 'rm': [], 'lim': {}, 'st': 'read_only'}),
     'owner ent locked': person(ent={'b': ['core', 'banking'], 'add': [], 'rm': [], 'lim': {}, 'st': 'locked'}),
     'owner ent unknown state': person(ent={'b': ['core'], 'add': [], 'rm': [], 'lim': {}, 'st': 'frozen'}),
+    # A strict app's lost feature: in grace it still works; read-only it is shown, never written.
+    'owner ent banking grace': person(ent={'b': ['core'], 'add': [], 'rm': [], 'lim': {}, 'st': 'live',
+                                           'gr': ['banking.import'], 'ro': [], 'sx': 1}),
+    'owner ent banking read only': person(ent={'b': ['core'], 'add': [], 'rm': [], 'lim': {}, 'st': 'live',
+                                               'gr': [], 'ro': ['banking.import'], 'sx': 1}),
     'member ent banking': person(org_role='member', ent={'b': ['core', 'banking'], 'add': [], 'rm': [], 'lim': {}, 'st': 'live'}),
     'platform admin': dict(user_id=9, platform_role='platform-admin'),
     'platform support': dict(user_id=8, platform_role='support'),
@@ -58,12 +63,17 @@ WORKSPACES = {
     'archived ws': dict(key='w', level='owner', status='archived'),
     'accountant role ws': dict(key='w', level='editor', status='ready', app_role='Accountant'),
     'member role ws': dict(key='w', level='editor', status='ready', app_role='Member'),
+    # Eve's feature set for the person here (role, Permissions tab, cut to the plan) decides step 6.
+    'eve set: list only': dict(key='w', level='editor', status='ready', features=['tickets.list']),
+    'eve set: every key': dict(key='w', level='editor', status='ready', features=['*']),
+    'eve set: none here': dict(key='w', level='editor', status='ready', features=[]),
     'none': None,
 }
 REQUESTS = [
     ('read ticket', ['tickets.list'], 'GET', '/t'),
     ('write ticket', ['tickets.create'], 'POST', '/t'),
     ('banking', ['banking.import'], 'GET', '/b'),
+    ('banking write', ['banking.import'], 'POST', '/b'),
     ('ai', ['ai.assistant'], 'GET', '/a'),
     ('either key', ['ai.assistant', 'tickets.list'], 'GET', '/t'),
     ('admin key', ['admin.tenants'], 'GET', '/x'),

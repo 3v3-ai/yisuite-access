@@ -51,14 +51,18 @@ class YisuiteAccessFastAPI(AccessCore):
             request.state.ys_person = self.person(self._token(request))
         return request.state.ys_person
 
-    def require(self, feature, workspace: Optional[Callable] = None):
+    def require_feature(self, feature: str, writes: bool = False, workspace: Optional[Callable] = None):
+        """Guard a route by one feature; `writes`: it creates or changes data."""
+        return self.require(feature, workspace, writes=writes)
+
+    def require(self, feature, workspace: Optional[Callable] = None, writes: Optional[bool] = None):
         """A dependency: returns the Decision, or refuses with the standard body."""
         keys = [feature] if isinstance(feature, str) else list(feature)
 
         async def dependency(request):                                      # FastAPI injects Request by annotation below
             ws = workspace(request) if workspace else None
             d: Decision = self.decide(self._person(request), keys, request.method, request.url.path, ws,
-                                      workspace_required=workspace is not None)
+                                      workspace_required=workspace is not None, writes=writes)
             if not d.allowed:
                 raise Refused(d.refusal)
             request.state.ys_decision = d

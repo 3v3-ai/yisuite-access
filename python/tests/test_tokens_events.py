@@ -47,6 +47,25 @@ def test_claims_become_a_person(key):
     assert (p.user_id, p.org_id, p.org_role, p.plan_key, p.plan_status) == (66, 5, 'owner', 'standard', 'active')
 
 
+def test_a_3v3_admin_is_platform_admin(key):
+    p = person_from_claims(TokenVerifier('yiflow', 'u', jwk_client=FakeJwks(key)).verify(
+        token(key, plat='platform-admin', adm=True)))
+    assert p.platform_role == 'platform-admin'
+
+
+def test_the_app_tokens_ver_is_the_access_version(key):
+    v = TokenVerifier('yiflow', 'u', jwk_client=FakeJwks(key))
+    assert person_from_claims(v.verify(token(key, ver=7))).acc_ver == 7
+    assert person_from_claims(v.verify(token(key, ver=7, acc_ver=8))).acc_ver == 8
+    assert person_from_claims(v.verify(token(key))).acc_ver is None
+
+
+def test_jwks_fetch_names_itself():
+    # Cloudflare in front of api.3v3.ai refuses urllib's default User-Agent.
+    v = TokenVerifier('yiflow', 'https://api.3v3.ai/.well-known/jwks.json')
+    assert v._client.headers['User-Agent'].startswith('yisuite-access')
+
+
 def test_lapse_date_from_the_document():
     assert lapsed_since_from_document({'plan': {'ends_at': '2026-09-01T00:00:00.000Z'}}).year == 2026
     assert lapsed_since_from_document({}) is None

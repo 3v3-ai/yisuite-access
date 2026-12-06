@@ -163,13 +163,23 @@ def ent_from_claims(claims: dict) -> Optional[dict]:
     return ent if isinstance(ent, dict) else None
 
 
+def _access_version(claims: dict) -> Optional[int]:
+    """The Eve session token says acc_ver; the app token says ver (the same number)."""
+    for k in ('acc_ver', 'ver'):
+        v = claims.get(k)
+        if isinstance(v, int) and not isinstance(v, bool):
+            return v
+    return None
+
+
 def person_from_claims(claims: dict, lapsed_since: Optional[datetime] = None) -> Person:
     org = claims.get('org') or {}
     plan = claims.get('plan') or {}
     return Person(user_id=int(claims['sub']), email=claims.get('email') or '',
                   platform_role=claims.get('plat'), org_id=org.get('id'), org_type=org.get('type'),
                   org_role=org.get('role'), plan_key=plan.get('key'), plan_status=plan.get('status'),
-                  plan_lapsed_since=lapsed_since, ent=ent_from_claims(claims))
+                  plan_lapsed_since=lapsed_since, ent=ent_from_claims(claims),
+                  acc_ver=_access_version(claims))
 
 
 def lapsed_since_from_document(doc: dict) -> Optional[datetime]:

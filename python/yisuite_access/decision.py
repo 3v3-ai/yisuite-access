@@ -18,7 +18,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Iterable, Optional, Protocol
+from typing import Iterable, Optional, Protocol, Sequence
 
 from . import reasons
 from .keys import covers
@@ -66,15 +66,20 @@ class Person:
     # This app's entitlement as Eve resolved it for the company ({b, add, rm, lim, cat, st}).
     # When set, it alone answers step 3: no plan key or plan table is read.
     ent: Optional[dict] = None
+    # The token's access version: a newer one means Eve's answer changed.
+    acc_ver: Optional[int] = None
 
 
 @dataclass(frozen=True)
 class WorkspaceAccess:
     key: str
-    level: str = 'editor'                          # owner | editor | viewer
+    level: str = 'viewer'                          # owner | editor | viewer; unknown = the least
     status: str = 'ready'
     app_role: Optional[str] = None
     data_window: Optional[dict] = None
+    # The person's feature keys here as Eve set them (role, Permissions tab, cut to the plan);
+    # '*' = every key. None: Eve sent no feature sets (an older Eve), so the model's role keys decide.
+    features: Optional[Sequence[str]] = None
 
 
 @dataclass(frozen=True)
@@ -123,9 +128,26 @@ def org_allows(ent: dict, feature_key: str, model: AppModel) -> bool:
     return bundle is not None and bundle in (ent.get('b') or ())
 
 
+def feature_state(ent: dict, feature_key: str, model: AppModel) -> str:
+    """'on', 'grace' (lost, works until the period paid for ends), 'read_only'
+    (lost: data shown, nothing new written) or 'off'. Lost states come only from
+    a strict app's entitlement (gr / ro)."""
+    if org_allows(ent, feature_key, model):
+        return 'on'
+    if feature_key in (ent.get('gr') or ()):
+        return 'grace'
+    if feature_key in (ent.get('ro') or ()):
+        return 'read_only'
+    return 'off'
+
+
 def org_limit(ent: Optional[dict], limit_key: str) -> Optional[int]:
-    """The company's quota for `limit_key`; None = unlimited (absent or null)."""
-    return ((ent or {}).get('lim') or {}).get(limit_key)
+    """The company's quota for `limit_key`; None = unlimited (null). Absent is
+    unlimited too, except for a strict app (sx), where a limit Eve doesn't know is 0."""
+    lim = (ent or {}).get('lim') or {}
+    if limit_key not in lim:
+        return 0 if (ent or {}).get('sx') else None
+    return lim[limit_key]
 
 
 def quota_refusal(ent: Optional[dict], limit_key: str, used: int, adding: int = 1,
@@ -153,10 +175,18 @@ def _ent_refusal(ent: dict, keys, method, path, model: AppModel, subscribe_url) 
         return Refusal(reasons.ORG_LOCKED, 402, _LOCKED_MSG, 'Renew your plan on 3v3.', extra)
     if st == 'read_only' and model.is_write(method, path):
         return Refusal(reasons.ORG_READ_ONLY, 402, _READ_ONLY_MSG, 'Renew your plan on 3v3.', extra)
-    if any(org_allows(ent, k, model) for k in keys):
+    states = [feature_state(ent, k, model) for k in keys]
+    if 'on' in states or 'grace' in states:
         return None
+    feature = {'feature': keys[0]} if keys else {}
+    if 'read_only' in states:
+        if not model.is_write(method, path):
+            return None
+        return Refusal(reasons.FEATURE_READ_ONLY, 402,
+                       'Your plan no longer includes this feature. What you made with it is kept and shown; nothing new can be added.',
+                       'Upgrade your plan on 3v3 to use it again.', {**extra, **feature})
     return Refusal(reasons.PLAN_FEATURE, 402, 'Your plan does not include this feature.',
-                   'Upgrade your plan on 3v3 to use it.', extra)
+                   'Upgrade your plan on 3v3 to use it.', {**extra, **feature})
 
 
 def _plan_refusal(person: Person, keys, method, path, model: AppModel, now, subscribe_url) -> Optional[Refusal]:
@@ -236,8 +266,11 @@ def decide(person: Optional[Person], workspace: Optional[WorkspaceAccess], featu
                                    'You have view-only access to this workspace.', 'Ask its owner for edit access.'))
     if person.platform_role == 'platform-admin' and workspace is not None:
         return Decision.ok(role='platform-admin', level=level)
-    held = list(model.role_keys(role)) if role else []
-    if any(covers(held, k) for k in keys):
+    if workspace is not None and workspace.features is not None:
+        held = list(workspace.features)
+        if '*' in held or any(covers(held, k) for k in keys):
+            return Decision.ok(role=role, level=level)
+    elif any(covers(list(model.role_keys(role)) if role else [], k) for k in keys):
         return Decision.ok(role=role, level=level)
     return Decision.no(Refusal(reasons.FEATURE_ACCESS_DENIED, 403,
                                f'Access to "{keys[0] if keys else ""}" is not granted.' if len(keys) == 1
