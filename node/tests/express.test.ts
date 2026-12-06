@@ -13,17 +13,23 @@ const model = new TableModel(JSON.parse(readFileSync(resolve(__dirname, '../../c
 const verifier = { async verify(t: string) {
   if (t === 'bad') throw new Error('bad token');
   const uid = Number(t);
-  return { sub: String(uid), email: `u${uid}@x`, org: { id: 5, type: 'client', role: uid === 1 ? 'owner' : 'member' },
-           plan: { key: 'standard', status: 'active' }, plat: null } as any;
+  // User 3's company lost banking (a strict app): read-only.
+  const ent = uid === 3 ? { entv: 1, aud: 'yimport', ent: { yimport: { b: ['core'], add: [], rm: [], lim: {}, st: 'live',
+                                                                      gr: [], ro: ['banking.import'], sx: 1 } } } : {};
+  return { sub: String(uid), email: `u${uid}@x`, org: { id: 5, type: 'client', role: uid === 2 ? 'member' : 'owner' },
+           plan: { key: 'standard', status: 'active' }, plat: null, ...ent } as any;
 } };
 
 const state = { calls: 0, down: false };
+const reported: any[] = [];
 const client = {
+  async reportDecisions(rows: any[]) { reported.push(...rows); },
   async accessFor(uid: number) {
     state.calls++;
     if (state.down) throw new EveUnavailable('down');
-    return { 1: { workspaces: [{ key: 'acme', level: 'owner', status: 'ready' }] },
-             2: { workspaces: [{ key: 'acme', level: 'viewer', status: 'ready' }] } }[uid as 1 | 2] ?? null;
+    return { 1: { workspaces: [{ id: '0f2c-acme-id', key: 'acme', level: 'owner', status: 'ready' }] },
+             2: { workspaces: [{ key: 'acme', level: 'viewer', status: 'ready' }] },
+             3: { workspaces: [{ key: 'acme', level: 'owner', status: 'ready' }] } }[uid as 1 | 2 | 3] ?? null;
   },
   async redeem(code: string) { return code === 'good' ? { token: '1' } : null; },
 };
@@ -41,6 +47,8 @@ beforeAll(async () => {
   const ws = (req: express.Request) => String(req.query.company ?? '');
   app.get('/tickets', access.require({ feature: 'tickets.list', workspace: ws }), (_q, r) => { r.send('list'); });
   app.post('/tickets', access.require({ feature: 'tickets.create', workspace: ws }), (_q, r) => { r.send('created'); });
+  app.get('/bank', access.requireFeature('banking.import', { workspace: ws }), (_q, r) => { r.send('statements'); });
+  app.get('/bank/import', access.requireFeature('banking.import', { workspace: ws, writes: true }), (_q, r) => { r.send('imported'); });
   server = http.createServer(app);
   await new Promise<void>(r => server.listen(0, r));
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -70,6 +78,10 @@ describe('require(): the decision with Eve\'s workspace and level', () => {
     expect((await (await call('GET', '/tickets?company=other', auth(1))).json()).error_code).toBe('NO_WORKSPACE_ACCESS');
     expect((await (await call('GET', '/tickets', auth(1))).json()).error_code).toBe('NO_WORKSPACE_ACCESS');
   });
+  it('names a company by its id (public_id) as well as by its key', async () => {
+    expect((await call('GET', '/tickets?company=0f2c-acme-id', auth(1))).status).toBe(200);
+    expect((await call('GET', '/tickets?company=0F2C-ACME-ID', auth(1))).status).toBe(200);
+  });
   it('a viewer reads but does not write', async () => {
     expect((await call('GET', '/tickets?company=acme', auth(2))).status).toBe(200);
     const r = await call('POST', '/tickets?company=acme', auth(2));
@@ -89,6 +101,29 @@ describe('require(): the decision with Eve\'s workspace and level', () => {
     expect((await call('GET', '/tickets?company=acme', auth(1))).status).toBe(200);        // stale beats locked out
     state.down = false; (access as any).docTtl = 30_000;
   });
+  it('a write is refused when Eve is down, even with an answer cached', async () => {
+    await call('GET', '/tickets?company=acme', auth(1));
+    state.down = true; (access as any).docTtl = 0;
+    expect((await call('POST', '/tickets?company=acme', auth(1))).status).toBe(503);
+    expect((await call('GET', '/tickets?company=acme', auth(1))).status).toBe(200);
+    state.down = false; (access as any).docTtl = 30_000;
+  });
+});
+
+describe('requireFeature(): a feature the company lost', () => {
+  it('read-only: shown, but a route that writes is refused', async () => {
+    expect((await call('GET', '/bank?company=acme', auth(3))).status).toBe(200);
+    const r = await call('GET', '/bank/import?company=acme', auth(3));
+    expect(r.status).toBe(402);
+    expect(await r.json()).toMatchObject({ error_code: 'FEATURE_READ_ONLY', feature: 'banking.import' });
+  });
+  it('counts decisions per org and feature, and sends them to Eve', async () => {
+    reported.length = 0;
+    await access.flushDecisions();
+    expect(reported).toEqual(expect.arrayContaining([
+      expect.objectContaining({ org_id: 5, feature: 'banking.import', outcome: 'FEATURE_READ_ONLY' }),
+    ]));
+  });
 });
 
 describe('events and hand-off', () => {
@@ -99,6 +134,14 @@ describe('events and hand-off', () => {
     expect((await post(sig(body))).status).toBe(200);
     expect((await (await post(sig(body))).json()).duplicate).toBe(true);
     expect((await post('sha256=00')).status).toBe(401);
+  });
+  it("an event naming organizations drops only their cached answers", async () => {
+    const docs = (access as any).docs as Map<string, unknown>;
+    docs.set('1:5:', { at: Date.now(), doc: {} }); docs.set('7:6:', { at: Date.now(), doc: {} });
+    const body = JSON.stringify({ id: 10, topic: 'grant.changed', payload: { reason: 'access_changed', org_ids: [5] } });
+    await fetch(base + '/_yisuite/events', { method: 'POST', body, headers: { 'Content-Type': 'application/json', 'X-Yisuite-Signature': sig(body) } });
+    expect(docs.has('1:5:')).toBe(false);
+    expect(docs.has('7:6:')).toBe(true);
   });
   it('redeems a one-time code into a cookie', async () => {
     expect((await call('POST', '/_yisuite/handoff', {}, {})).status).toBe(400);

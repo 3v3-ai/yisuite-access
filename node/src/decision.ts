@@ -31,6 +31,8 @@ export interface Person {
   plan_lapsed_since?: Date | string | null;
   /** This app's entitlement as Eve resolved it for the company; when set it alone answers step 3. */
   ent?: Entitlement | null;
+  /** The token's access version: a newer one means Eve's answer changed. */
+  acc_ver?: number | null;
 }
 
 /** Eve's `ent` claim for one app: bundles, keys added / removed, limits (null = unlimited), state. */
@@ -41,7 +43,14 @@ export interface Entitlement {
   lim?: Record<string, number | null>;
   cat?: string | null;
   st?: string;
+  /** Strict apps: lost features in grace (still work), and read-only ones (shown, nothing new written). */
+  gr?: string[];
+  ro?: string[];
+  /** 1: strict rules (a limit not in `lim` is 0). */
+  sx?: number;
 }
+
+export type FeatureState = 'on' | 'grace' | 'read_only' | 'off';
 
 export interface WorkspaceAccess {
   key: string;
@@ -49,6 +58,9 @@ export interface WorkspaceAccess {
   status?: string;
   app_role?: string | null;
   data_window?: { from: string | null; to: string | null } | null;
+  /** The person's feature keys here as Eve set them (role, Permissions tab, cut to the plan); '*' = every key.
+   *  Absent: Eve sent no feature sets (an older Eve), so the model's role keys decide. */
+  features?: string[] | null;
 }
 
 export interface Decision {
@@ -83,10 +95,19 @@ export function orgAllows(ent: Entitlement, featureKey: string, model: AppModel)
   return bundle !== null && (ent.b ?? []).includes(bundle);
 }
 
-/** The company's quota for `limitKey`; null = unlimited (absent or null). */
+/** on, grace (lost, works until the period paid for ends), read_only (lost: shown, nothing new written) or off. */
+export function featureState(ent: Entitlement, featureKey: string, model: AppModel): FeatureState {
+  if (orgAllows(ent, featureKey, model)) return 'on';
+  if ((ent.gr ?? []).includes(featureKey)) return 'grace';
+  if ((ent.ro ?? []).includes(featureKey)) return 'read_only';
+  return 'off';
+}
+
+/** The company's quota for `limitKey`; null = unlimited. Absent is unlimited, except for a strict app (sx): 0. */
 export function orgLimit(ent: Entitlement | null | undefined, limitKey: string): number | null {
   const v = ent?.lim?.[limitKey];
-  return v === undefined ? null : v;
+  if (v === undefined) return ent?.sx ? 0 : null;
+  return v;
 }
 
 /** QUOTA_EXCEEDED when `used + adding` would pass the company's limit, else null. */
@@ -115,8 +136,16 @@ function entRefusal(ent: Entitlement, keys: string[], method: string, path: stri
   if (st === 'read_only' && model.isWrite(method, path)) {
     return { code: R.ORG_READ_ONLY, status: 402, extra, message: READ_ONLY_MSG, nextAction: 'Renew your plan on 3v3.' };
   }
-  if (keys.some(k => orgAllows(ent, k, model))) return null;
-  return { code: R.PLAN_FEATURE, status: 402, extra,
+  const states = keys.map(k => featureState(ent, k, model));
+  if (states.includes('on') || states.includes('grace')) return null;
+  const feature = keys.length ? { feature: keys[0] } : {};
+  if (states.includes('read_only')) {
+    if (!model.isWrite(method, path)) return null;
+    return { code: R.FEATURE_READ_ONLY, status: 402, extra: { ...extra, ...feature },
+             message: 'Your plan no longer includes this feature. What you made with it is kept and shown; nothing new can be added.',
+             nextAction: 'Upgrade your plan on 3v3 to use it again.' };
+  }
+  return { code: R.PLAN_FEATURE, status: 402, extra: { ...extra, ...feature },
            message: 'Your plan does not include this feature.', nextAction: 'Upgrade your plan on 3v3 to use it.' };
 }
 
@@ -197,14 +226,16 @@ export function decide(person: Person | null, workspace: WorkspaceAccess | null,
 
   // 6 feature: the workspace role if Eve set one, else the role the org role gives
   const role = workspace?.app_role || model.defaultRole(person.org_role);
-  const level = workspace ? (workspace.level ?? 'editor') : null;
+  const level = workspace ? (workspace.level ?? 'viewer') : null;
   if (level === 'viewer' && write) {
     return no({ code: R.WORKSPACE_READ_ONLY, status: 403, message: 'You have view-only access to this workspace.',
                 nextAction: 'Ask its owner for edit access.' });
   }
   if (person.platform_role === 'platform-admin' && workspace) return ok('platform-admin', level);
-  const held = role ? [...model.roleKeys(role)] : [];
-  if (keys.some(k => covers(held, k))) return ok(role ?? null, level);
+  if (workspace?.features != null) {
+    const held = workspace.features;
+    if (held.includes('*') || keys.some(k => covers(held, k))) return ok(role ?? null, level);
+  } else if (keys.some(k => covers(role ? [...model.roleKeys(role)] : [], k))) return ok(role ?? null, level);
   return no({ code: R.FEATURE_ACCESS_DENIED, status: 403,
               message: keys.length === 1 ? `Access to "${keys[0] ?? ''}" is not granted.`
                                          : `Access to at least one of "${keys.join(', ')}" is required.`,

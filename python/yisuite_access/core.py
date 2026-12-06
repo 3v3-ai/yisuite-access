@@ -2,16 +2,23 @@
 
 Flask and FastAPI adapters are thin: they pull the token and the request facts out of their
 framework and call this.
+
+Eve's answer is cached per person and org, and asked again when the token's access version
+moves or Eve says organizations changed (grant.changed { org_ids }). When Eve can't be reached, reads use the
+last answer; writes are refused.
 """
 
 from __future__ import annotations
 
+import threading
 import time
+from collections import Counter
+from dataclasses import replace
 from typing import Optional
 
 from . import reasons
 from .client import EveClient, EveUnavailable
-from .decision import AppModel, Decision, Person, WorkspaceAccess, decide
+from .decision import AppModel, Decision, Person, WorkspaceAccess, decide, feature_state
 from .events import Dedupe, signature_ok
 from .reasons import Refusal
 from .tokens import TokenVerifier, lapsed_since_from_document, person_from_claims
@@ -20,7 +27,8 @@ from .tokens import TokenVerifier, lapsed_since_from_document, person_from_claim
 class AccessCore:
     def __init__(self, app_slug: str, eve_url: str, model: AppModel, client_secret: str = '', webhook_secret: str = '',
                  issuer: str = 'https://api.3v3.ai', subscribe_url: Optional[str] = 'https://www.3v3.ai/billing',
-                 verifier=None, client=None, doc_ttl: float = 30.0, stale_ok: float = 600.0):
+                 verifier=None, client=None, doc_ttl: float = 30.0, stale_ok: float = 600.0,
+                 report_decisions: Optional[bool] = None):
         self.app_slug, self.model = app_slug, model
         self.verifier = verifier or TokenVerifier(app_slug, f'{eve_url.rstrip("/")}/.well-known/jwks.json', issuer)
         self.client = client or EveClient(eve_url, client_secret)
@@ -28,6 +36,10 @@ class AccessCore:
         self.dedupe = Dedupe()
         self.docs: dict = {}
         self.doc_ttl, self.stale_ok = doc_ttl, stale_ok
+        self.tally: Counter = Counter()
+        self._tally_lock = threading.Lock()
+        self._report = client is None if report_decisions is None else report_decisions
+        self._last_flush = time.monotonic()
 
     def person(self, token: Optional[str]) -> Optional[Person]:
         if not token:
@@ -37,10 +49,10 @@ class AccessCore:
         except Exception:
             return None
 
-    def document(self, person: Person) -> Optional[dict]:
-        """Eve's access document for the person: cached briefly; the last answer is served for a
-        while if Eve is unreachable (never wider than what they had); then it raises."""
-        key = (person.user_id, person.org_id)
+    def document(self, person: Person, write: bool = False) -> Optional[dict]:
+        """Eve's access document for the person: cached briefly; for reading, the last answer is
+        served for a while if Eve is unreachable (never wider than what they had); then it raises."""
+        key = (person.user_id, person.org_id, person.acc_ver)
         now = time.monotonic()
         hit = self.docs.get(key)
         if hit and now - hit[0] < self.doc_ttl:
@@ -48,7 +60,7 @@ class AccessCore:
         try:
             doc = self.client.access_for(person.user_id, person.org_id)
         except EveUnavailable:
-            if hit and now - hit[0] < self.stale_ok:
+            if not write and hit and now - hit[0] < self.stale_ok:
                 return hit[1]
             raise
         self.docs[key] = (now, doc)
@@ -58,23 +70,69 @@ class AccessCore:
     def find_workspace(doc: dict, key: Optional[str]) -> Optional[WorkspaceAccess]:
         if not key:
             return None
+        sets = (doc or {}).get('feature_sets')
         for w in (doc or {}).get('workspaces') or []:
-            if str(w.get('key')).lower() == str(key).lower():
-                return WorkspaceAccess(key=w['key'], level=w.get('level') or 'editor', status=w.get('status') or 'ready',
-                                       app_role=w.get('app_role'), data_window=w.get('data_window'))
+            # A company is named by its id (public_id) or its key (Yi.ncome's database name).
+            if str(key).lower() in (str(w.get('key')).lower(), str(w.get('id')).lower() if w.get('id') else None):
+                # Eve sent feature sets but none for this company: no features there, never the role's.
+                features = None if not isinstance(sets, dict) else tuple(sets.get(w.get('feature_set')) or ())
+                return WorkspaceAccess(key=w['key'], level=w.get('level') or 'viewer', status=w.get('status') or 'ready',
+                                       app_role=w.get('app_role'), data_window=w.get('data_window'), features=features)
         return None
 
     def decide(self, person: Optional[Person], keys, method: str, path: str, workspace_key: Optional[str] = None,
-               workspace_required: bool = True) -> Decision:
+               workspace_required: bool = True, writes: Optional[bool] = None) -> Decision:
+        """`writes`: the route creates or changes data (a lost feature's read-only refuses it,
+        and so does Eve being down); by default the model's is_write decides."""
+        keys = list(keys)
+        if writes:
+            method = 'POST'
         if person is None:
             return decide(None, None, keys, method, path, self.model)
         try:
-            doc = self.document(person) or {}
+            doc = self.document(person, write=self.model.is_write(method, path)) or {}
         except EveUnavailable:
             return Decision.no(Refusal(reasons.NO_CALLER, 503, 'Access could not be checked right now.', 'Try again shortly.'))
         person = Person(**{**person.__dict__, 'plan_lapsed_since': lapsed_since_from_document(doc)})
-        return decide(person, self.find_workspace(doc, workspace_key), keys, method, path, self.model,
-                      workspace_required=workspace_required, subscribe_url=self.subscribe_url)
+        d = decide(person, self.find_workspace(doc, workspace_key), keys, method, path, self.model,
+                   workspace_required=workspace_required, subscribe_url=self.subscribe_url)
+        if d.code == reasons.PLAN_FEATURE and workspace_key:
+            d = Decision.no(replace(d.refusal, extra={**d.refusal.extra, 'can_buy': self.can_buy(person, workspace_key)}))
+        self._count(person, keys, d)
+        return d
+
+    def can_buy(self, person: Person, workspace_key: str) -> bool:
+        """May this person pay for the company (its payer's Owner)? Decides Buy vs "Ask your Owner"; False if unknown."""
+        try:
+            return bool((self.client.check(person.user_id, workspace_key) or {}).get('can_buy'))
+        except Exception:
+            return False
+
+    def feature_state(self, person: Optional[Person], feature: str) -> str:
+        """on, grace, read_only or off for the person's company (from the token)."""
+        return feature_state(person.ent, feature, self.model) if person and person.ent else 'off'
+
+    def _count(self, person: Person, keys, d: Decision) -> None:
+        if not person.org_id or not keys:
+            return
+        with self._tally_lock:
+            self.tally[(person.org_id, keys[0], 'allowed' if d.allowed else d.code)] += 1
+        if self._report and time.monotonic() - self._last_flush > 60:
+            self._last_flush = time.monotonic()
+            threading.Thread(target=self.flush_decisions, daemon=True).start()
+
+    def flush_decisions(self) -> None:
+        """Send the counts so far to Eve (orgs only, no people); kept for the next try if Eve is down."""
+        with self._tally_lock:
+            batch, self.tally = self.tally, Counter()
+        if not batch or not hasattr(self.client, 'report_decisions'):
+            return
+        rows = [{'org_id': o, 'feature': f, 'outcome': oc, 'count': n} for (o, f, oc), n in batch.items()]
+        try:
+            self.client.report_decisions(rows)
+        except Exception:
+            with self._tally_lock:
+                self.tally.update(batch)
 
     def handle_event(self, body: bytes, signature: str, data: dict) -> str:
         """'unauthorized' | 'duplicate' | 'applied'."""
@@ -82,7 +140,12 @@ class AccessCore:
             return 'unauthorized'
         if not self.dedupe.first_time(data.get('id')):
             return 'duplicate'
-        self.docs.clear()                       # something about someone changed: ask Eve again
+        raw = (data.get('payload') or {}).get('org_ids')
+        orgs = {o for o in raw if type(o) is int and o > 0} if isinstance(raw, list) else set()
+        if orgs:    # access belongs to organizations: drop just the ones named
+            self.docs = {k: v for k, v in self.docs.items() if k[1] not in orgs}
+        else:       # none named: everyone's
+            self.docs.clear()
         return 'applied'
 
     def redeem(self, code: str):
