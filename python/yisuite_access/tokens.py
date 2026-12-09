@@ -179,7 +179,7 @@ def person_from_claims(claims: dict, lapsed_since: Optional[datetime] = None) ->
                   platform_role=claims.get('plat'), org_id=org.get('id'), org_type=org.get('type'),
                   org_role=org.get('role'), plan_key=plan.get('key'), plan_status=plan.get('status'),
                   plan_lapsed_since=lapsed_since, ent=ent_from_claims(claims),
-                  acc_ver=_access_version(claims))
+                  acc_ver=_access_version(claims), tid=claims.get('tid') or None)
 
 
 def lapsed_since_from_document(doc: dict) -> Optional[datetime]:

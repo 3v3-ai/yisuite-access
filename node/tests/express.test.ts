@@ -10,6 +10,9 @@ import { resolve } from 'path';
 const model = new TableModel(JSON.parse(readFileSync(resolve(__dirname, '../../contracts/decision_cases.json'), 'utf8')).model);
 
 // A stand-in for Eve's tokens: the token text is the user id; 'bad' is refused.
+const TWO = { workspaces: [{ id: 'id-a', key: 'acme', name: 'Acme Pte Ltd', level: 'owner', status: 'ready' },
+                           { id: 'id-b', key: 'beta', name: 'Beta Pte Ltd', level: 'owner', status: 'ready' }] };
+
 const verifier = { async verify(t: string) {
   if (t === 'bad') throw new Error('bad token');
   const uid = Number(t);
@@ -17,7 +20,8 @@ const verifier = { async verify(t: string) {
   const ent = uid === 3 ? { entv: 1, aud: 'yimport', ent: { yimport: { b: ['core'], add: [], rm: [], lim: {}, st: 'live',
                                                                       gr: [], ro: ['banking.import'], sx: 1 } } } : {};
   return { sub: String(uid), email: `u${uid}@x`, org: { id: 5, type: 'client', role: uid === 2 ? 'member' : 'owner' },
-           plan: { key: 'standard', status: 'active' }, plat: null, ...ent } as any;
+           plan: { key: 'standard', status: 'active' }, plat: uid === 6 ? 'platform-admin' : null,
+           tid: uid === 5 || uid === 6 ? undefined : 'acme', ...ent } as any;
 } };
 
 const state = { calls: 0, down: false };
@@ -29,7 +33,8 @@ const client = {
     if (state.down) throw new EveUnavailable('down');
     return { 1: { workspaces: [{ id: '0f2c-acme-id', key: 'acme', level: 'owner', status: 'ready' }] },
              2: { workspaces: [{ key: 'acme', level: 'viewer', status: 'ready' }] },
-             3: { workspaces: [{ key: 'acme', level: 'owner', status: 'ready' }] } }[uid as 1 | 2 | 3] ?? null;
+             3: { workspaces: [{ key: 'acme', level: 'owner', status: 'ready' }] },
+             4: TWO, 5: TWO, 6: TWO }[uid as 1 | 2 | 3 | 4 | 5 | 6] ?? null;
   },
   async redeem(code: string) { return code === 'good' ? { token: '1' } : null; },
 };
@@ -75,8 +80,8 @@ describe('the gate', () => {
 describe('require(): the decision with Eve\'s workspace and level', () => {
   it('decides by workspace', async () => {
     expect((await call('GET', '/tickets?company=acme', auth(1))).status).toBe(200);
-    expect((await (await call('GET', '/tickets?company=other', auth(1))).json()).error_code).toBe('NO_WORKSPACE_ACCESS');
-    expect((await (await call('GET', '/tickets', auth(1))).json()).error_code).toBe('NO_WORKSPACE_ACCESS');
+    expect((await (await call('GET', '/tickets?company=other', auth(1))).json()).error_code).toBe('COMPANY_NOT_CHOSEN');
+    expect((await call('GET', '/tickets', auth(1))).status).toBe(200);    // names none: the token's company
   });
   it('names a company by its id (public_id) as well as by its key', async () => {
     expect((await call('GET', '/tickets?company=0f2c-acme-id', auth(1))).status).toBe(200);
@@ -107,6 +112,23 @@ describe('require(): the decision with Eve\'s workspace and level', () => {
     expect((await call('POST', '/tickets?company=acme', auth(1))).status).toBe(503);
     expect((await call('GET', '/tickets?company=acme', auth(1))).status).toBe(200);
     state.down = false; (access as any).docTtl = 30_000;
+  });
+});
+
+describe('switch first: the token\'s company only', () => {
+  it('works on the token company; another one is refused by name, even one the person may open', async () => {
+    expect((await call('GET', '/tickets?company=acme', auth(4))).status).toBe(200);
+    const r = await call('GET', '/tickets?company=beta', auth(4));
+    expect(r.status).toBe(403);
+    const body = await r.json();
+    expect(body.error_code).toBe('COMPANY_NOT_CHOSEN');
+    expect(body.error).toBe('Switch to Beta Pte Ltd in Yi.Suite to work on it.');
+  });
+  it('refuses a token with no company, never falling back to one', async () => {
+    expect((await (await call('GET', '/tickets?company=acme', auth(5))).json()).error_code).toBe('COMPANY_NOT_CHOSEN');
+  });
+  it('lets 3v3 staff name any company', async () => {
+    expect((await call('GET', '/tickets?company=beta', auth(6))).status).toBe(200);
   });
 });
 

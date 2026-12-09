@@ -10,7 +10,7 @@ import { TableModel, YisuiteAccess } from '../src';
 
 const model = new TableModel(JSON.parse(readFileSync(resolve(__dirname, '../../contracts/decision_cases.json'), 'utf8')).model);
 const verifier = { async verify(t: string) {
-  return { sub: t, email: `u${t}@x`, org: { id: 5, type: 'client', role: 'owner' }, plan: { key: 'standard', status: 'active' }, plat: null } as any;
+  return { sub: t, email: `u${t}@x`, org: { id: 5, type: 'client', role: 'owner' }, plan: { key: 'standard', status: 'active' }, plat: null, tid: 'acme' } as any;
 } };
 // The token text picks Eve's answer.
 const docs: Record<string, any> = {

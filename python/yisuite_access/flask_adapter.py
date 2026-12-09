@@ -62,15 +62,17 @@ class YisuiteAccess(AccessCore):
         return self.require(feature, workspace, writes=writes)
 
     def require(self, feature, workspace: Optional[Callable[[], Optional[str]]] = None, level: Optional[str] = None,
-                writes: Optional[bool] = None):
+                writes: Optional[bool] = None, company: bool = False):
+        """`company=True`: the route works on a company, the token's (switch first). `workspace`: what the
+        request names, checked against the token's company (only 3v3 staff may name another)."""
         keys = [feature] if isinstance(feature, str) else list(feature)
 
         def deco(fn):
             @wraps(fn)
             def wrapper(*a, **kw):
                 from flask import g
-                d = self.decide_here(keys, workspace() if workspace else None, workspace_required=workspace is not None,
-                                     writes=writes)
+                d = self.decide_here(keys, workspace() if workspace else None,
+                                     workspace_required=company or workspace is not None, writes=writes)
                 if not d.allowed:
                     return self._refuse(d.refusal)
                 g.access = d
@@ -113,7 +115,7 @@ class YisuiteAccess(AccessCore):
         @app.post('/_yisuite/events')
         def events():
             out = self.handle_event(request.get_data(), request.headers.get('X-Yisuite-Signature', ''),
-                                    request.get_json(silent=True) or {})
+                                    request.get_json(silent=True) or {}, request.headers.get('X-Yisuite-Event-Id'))
             if out == 'unauthorized':
                 return jsonify({'success': False, 'error': 'Unauthorized'}), 401
             return jsonify({'success': True, **({'duplicate': True} if out == 'duplicate' else {})}), 200

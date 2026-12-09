@@ -68,6 +68,8 @@ class Person:
     ent: Optional[dict] = None
     # The token's access version: a newer one means Eve's answer changed.
     acc_ver: Optional[int] = None
+    # The token's company (tenants.public_id), or None. The only company an app works on (switch first).
+    tid: Optional[str] = None
 
 
 @dataclass(frozen=True)

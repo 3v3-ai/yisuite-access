@@ -56,8 +56,8 @@ def test_the_gate(env):
 def test_the_decision_uses_eves_workspace_and_level(env):
     c, _, _ = env
     assert c.get('/tickets?company=acme', headers=auth(1)).json() == {'role': 'Owner'}
-    assert c.get('/tickets?company=other', headers=auth(1)).json()['error_code'] == 'NO_WORKSPACE_ACCESS'
-    assert c.get('/tickets', headers=auth(1)).json()['error_code'] == 'NO_WORKSPACE_ACCESS'
+    assert c.get('/tickets?company=other', headers=auth(1)).json()['error_code'] == 'COMPANY_NOT_CHOSEN'
+    assert c.get('/tickets', headers=auth(1)).json() == {'role': 'Owner'}      # names none: the token's company
     assert c.get('/tickets?company=acme', headers=auth(2)).status_code == 200
     r = c.post('/tickets?company=acme', headers=auth(2))
     assert r.status_code == 403 and r.json()['error_code'] == 'WORKSPACE_READ_ONLY'

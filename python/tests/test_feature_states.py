@@ -44,7 +44,7 @@ def core():
     return AccessCore('yimport', 'https://eve.test', MODEL, client=Client(), verifier=object())
 
 
-OWNER = Person(user_id=1, org_id=5, org_type='client', org_role='owner', ent=LOST)
+OWNER = Person(user_id=1, org_id=5, org_type='client', org_role='owner', ent=LOST, tid='acme')
 
 
 def test_read_only_feature_is_shown_but_not_written(core):
