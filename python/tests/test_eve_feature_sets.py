@@ -5,7 +5,7 @@ from yisuite_access.core import AccessCore
 from yisuite_access.decision import Person
 from tests.example_model import ExampleModel
 
-OWNER = Person(user_id=1, org_id=5, org_role='owner', plan_key='standard', plan_status='active')
+OWNER = Person(user_id=1, org_id=5, org_role='owner', plan_key='standard', plan_status='active', tid='acme')
 
 
 class Eve:

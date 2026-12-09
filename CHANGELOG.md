@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.3.0 (2026-12-09): switch first
+Breaking: a route that needs a company now works on the token's company only.
+- The company is the token's `tid` (Person `tid`). `require(..., company=True)` (Node
+  `company: true`) asks for it; `workspace` is now what the request *names*, and it must be that
+  same company (by `id` or `key`). Another company, even one the person may open, is refused:
+  `403 COMPANY_NOT_CHOSEN` "Switch to <name> in Yi.Suite to work on it.".
+- No `tid`: `403 COMPANY_NOT_CHOSEN` ("Choose a company in Yi.Suite to start."), or `NO_COMPANY`
+  when the person has no company. Never a fallback to all, a default or the first company.
+- 3v3 staff (`plat: platform-admin`) may still name any company in their document.
+- Eve unreachable (and no answer to serve): `503 ACCESS_CHECK_UNAVAILABLE` (was `NO_CALLER`).
+- `user.deactivated` event: that person's tokens are refused at once (for 20 minutes, past
+  their 15-minute life) and their cached answers dropped.
+- Webhook duplicates are dropped by the `X-Yisuite-Event-Id` header (body `id` as before
+  when the header is missing).
+- To move: give the person's token a company (people switch in Yi.Suite) and replace
+  `workspace=<query param>` with `company=True` where the route just means "the current company".
+
 ## 0.2.0 (2026-12-06)
 - Eve's `feature_sets` decide: `find_workspace` reads the workspace's `feature_set` from
   `GET /api/access/users/:id` and step 6 checks those exact keys (`*` = all); a workspace with

@@ -18,7 +18,7 @@ class Verifier:
             raise ValueError('bad token')
         uid = int(token)
         return {'sub': str(uid), 'email': f'u{uid}@x', 'org': {'id': 5, 'type': 'client', 'role': 'owner' if uid == 1 else 'member'},
-                'plan': {'key': 'standard', 'status': 'active'}, 'plat': None}
+                'plan': {'key': 'standard', 'status': 'active'}, 'plat': None, 'tid': 'acme'}
 
 
 class Client:
@@ -77,8 +77,8 @@ def test_public_routes_need_nothing_and_undecorated_ones_need_a_person(env):
 def test_a_decorated_route_decides_with_eves_workspace_and_level(env):
     c, _, _ = env
     assert c.get('/tickets?company=acme', headers=auth(1)).status_code == 200
-    assert c.get('/tickets?company=other', headers=auth(1)).get_json()['error_code'] == 'NO_WORKSPACE_ACCESS'
-    assert c.get('/tickets', headers=auth(1)).get_json()['error_code'] == 'NO_WORKSPACE_ACCESS'
+    assert c.get('/tickets?company=other', headers=auth(1)).get_json()['error_code'] == 'COMPANY_NOT_CHOSEN'
+    assert c.get('/tickets', headers=auth(1)).status_code == 200      # names none: the token's company
     assert c.get('/tickets?company=acme').get_json()['error_code'] == 'NO_CALLER'
 
 

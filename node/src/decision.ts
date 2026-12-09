@@ -33,6 +33,8 @@ export interface Person {
   ent?: Entitlement | null;
   /** The token's access version: a newer one means Eve's answer changed. */
   acc_ver?: number | null;
+  /** The token's company (tenants.public_id): the only company an app works on (switch first). */
+  tid?: string | null;
 }
 
 /** Eve's `ent` claim for one app: bundles, keys added / removed, limits (null = unlimited), state. */

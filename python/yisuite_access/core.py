@@ -5,7 +5,10 @@ framework and call this.
 
 Eve's answer is cached per person and org, and asked again when the token's access version
 moves or Eve says organizations changed (grant.changed { org_ids }). When Eve can't be reached, reads use the
-last answer; writes are refused.
+last answer; writes are refused (503 ACCESS_CHECK_UNAVAILABLE).
+
+Switch first: a route that needs a company works on the token's company (tid). A request naming
+another one is refused with COMPANY_NOT_CHOSEN; only 3v3 staff (platform-admin) may name any company.
 """
 
 from __future__ import annotations
@@ -40,14 +43,22 @@ class AccessCore:
         self._tally_lock = threading.Lock()
         self._report = client is None if report_decisions is None else report_decisions
         self._last_flush = time.monotonic()
+        # user.deactivated: their tokens still verify for up to 15 minutes; refuse them meanwhile.
+        self.deactivated: dict = {}
+
+    DEACTIVATED_FOR = 20 * 60.0
 
     def person(self, token: Optional[str]) -> Optional[Person]:
         if not token:
             return None
         try:
-            return person_from_claims(self.verifier.verify(token))
+            p = person_from_claims(self.verifier.verify(token))
         except Exception:
             return None
+        at = self.deactivated.get(p.user_id)
+        if at is not None and time.monotonic() - at < self.DEACTIVATED_FOR:
+            return None
+        return p
 
     def document(self, person: Person, write: bool = False) -> Optional[dict]:
         """Eve's access document for the person: cached briefly; for reading, the last answer is
@@ -67,18 +78,46 @@ class AccessCore:
         return doc
 
     @staticmethod
-    def find_workspace(doc: dict, key: Optional[str]) -> Optional[WorkspaceAccess]:
+    def _raw_workspace(doc: dict, key: Optional[str]) -> Optional[dict]:
         if not key:
             return None
-        sets = (doc or {}).get('feature_sets')
         for w in (doc or {}).get('workspaces') or []:
             # A company is named by its id (public_id) or its key (Yi.ncome's database name).
             if str(key).lower() in (str(w.get('key')).lower(), str(w.get('id')).lower() if w.get('id') else None):
-                # Eve sent feature sets but none for this company: no features there, never the role's.
-                features = None if not isinstance(sets, dict) else tuple(sets.get(w.get('feature_set')) or ())
-                return WorkspaceAccess(key=w['key'], level=w.get('level') or 'viewer', status=w.get('status') or 'ready',
-                                       app_role=w.get('app_role'), data_window=w.get('data_window'), features=features)
+                return w
         return None
+
+    @classmethod
+    def find_workspace(cls, doc: dict, key: Optional[str]) -> Optional[WorkspaceAccess]:
+        w = cls._raw_workspace(doc, key)
+        if w is None:
+            return None
+        sets = (doc or {}).get('feature_sets')
+        # Eve sent feature sets but none for this company: no features there, never the role's.
+        features = None if not isinstance(sets, dict) else tuple(sets.get(w.get('feature_set')) or ())
+        return WorkspaceAccess(key=w['key'], level=w.get('level') or 'viewer', status=w.get('status') or 'ready',
+                               app_role=w.get('app_role'), data_window=w.get('data_window'), features=features)
+
+    @classmethod
+    def pick_workspace(cls, person: Person, doc: dict, asked: Optional[str]):
+        """(workspace, refusal) for a route that needs a company. Switch first: the token's company
+        (tid); `asked` (what the request names, if anything) must be that same company. 3v3 staff
+        may name any company in their document."""
+        if person.platform_role == 'platform-admin':
+            return cls.find_workspace(doc, asked or person.tid), None
+        if not person.tid:
+            if not (doc or {}).get('workspaces'):
+                return None, Refusal(reasons.NO_COMPANY, 403, "You don't have a company yet. Set one up at https://3v3.ai.",
+                                     'Set up a company at https://3v3.ai.')
+            return None, Refusal(reasons.COMPANY_NOT_CHOSEN, 403, 'Choose a company in Yi.Suite to start.',
+                                 'Choose a company in Yi.Suite.')
+        mine = cls._raw_workspace(doc, person.tid)
+        if asked and (mine is None or str(asked).lower() not in (str(mine.get('key')).lower(), str(mine.get('id')).lower())):
+            other = cls._raw_workspace(doc, asked)
+            name = (other or {}).get('name') or 'that company'
+            return None, Refusal(reasons.COMPANY_NOT_CHOSEN, 403, f'Switch to {name} in Yi.Suite to work on it.',
+                                 'Switch company in Yi.Suite.')
+        return cls.find_workspace(doc, person.tid), None
 
     def decide(self, person: Optional[Person], keys, method: str, path: str, workspace_key: Optional[str] = None,
                workspace_required: bool = True, writes: Optional[bool] = None) -> Decision:
@@ -92,12 +131,21 @@ class AccessCore:
         try:
             doc = self.document(person, write=self.model.is_write(method, path)) or {}
         except EveUnavailable:
-            return Decision.no(Refusal(reasons.NO_CALLER, 503, 'Access could not be checked right now.', 'Try again shortly.'))
+            return Decision.no(Refusal(reasons.ACCESS_CHECK_UNAVAILABLE, 503,
+                                       "Couldn't check your access, please try again in a minute.", 'Try again in a minute.'))
         person = Person(**{**person.__dict__, 'plan_lapsed_since': lapsed_since_from_document(doc)})
-        d = decide(person, self.find_workspace(doc, workspace_key), keys, method, path, self.model,
+        if workspace_required:
+            ws, refusal = self.pick_workspace(person, doc, workspace_key)
+            if refusal is not None:
+                d = Decision.no(refusal)
+                self._count(person, keys, d)
+                return d
+        else:
+            ws = self.find_workspace(doc, workspace_key)
+        d = decide(person, ws, keys, method, path, self.model,
                    workspace_required=workspace_required, subscribe_url=self.subscribe_url)
-        if d.code == reasons.PLAN_FEATURE and workspace_key:
-            d = Decision.no(replace(d.refusal, extra={**d.refusal.extra, 'can_buy': self.can_buy(person, workspace_key)}))
+        if d.code == reasons.PLAN_FEATURE and ws is not None:
+            d = Decision.no(replace(d.refusal, extra={**d.refusal.extra, 'can_buy': self.can_buy(person, ws.key)}))
         self._count(person, keys, d)
         return d
 
@@ -134,12 +182,18 @@ class AccessCore:
             with self._tally_lock:
                 self.tally.update(batch)
 
-    def handle_event(self, body: bytes, signature: str, data: dict) -> str:
-        """'unauthorized' | 'duplicate' | 'applied'."""
+    def handle_event(self, body: bytes, signature: str, data: dict, event_id: Optional[str] = None) -> str:
+        """'unauthorized' | 'duplicate' | 'applied'. `event_id`: the X-Yisuite-Event-Id header."""
         if not signature_ok(self.webhook_secret, body, signature):
             return 'unauthorized'
-        if not self.dedupe.first_time(data.get('id')):
+        if not self.dedupe.first_time(event_id or data.get('id')):
             return 'duplicate'
+        if (data.get('topic') or data.get('type')) == 'user.deactivated':
+            uid = (data.get('payload') or {}).get('user_id')
+            if type(uid) is int:
+                self.deactivated[uid] = time.monotonic()
+                self.docs = {k: v for k, v in self.docs.items() if k[0] != uid}
+            return 'applied'
         raw = (data.get('payload') or {}).get('org_ids')
         orgs = {o for o in raw if type(o) is int and o > 0} if isinstance(raw, list) else set()
         if orgs:    # access belongs to organizations: drop just the ones named

@@ -1,6 +1,6 @@
 {
   "name": "@yisuite/access",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "One way for every Yisuite app to decide who may do what (Eve decides; apps enforce).",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",

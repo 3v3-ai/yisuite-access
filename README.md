@@ -72,19 +72,19 @@ token as `ent: {<app>: {b, add, rm, lim, cat, st}}` with `entv: 1`. The SDK read
 access = YisuiteAccess(app_slug='yiflow', eve_url='https://api.3v3.ai', client_secret=..., webhook_secret=..., model=MyModel())
 access.init_app(app)                                   # needs app.secret_key
 @app.get('/tickets')
-@access.require(feature='tickets.list', workspace=lambda: request.args['company'])
+@access.require(feature='tickets.list', company=True)            # the token's company (switch first)
 def tickets(): ...
 
 # FastAPI
 access = YisuiteAccessFastAPI(..., public=['/health']); access.install(app)
 @app.get('/jobs')
-def jobs(d=Depends(access.require('jobs.list', workspace=lambda r: r.query_params.get('company')))): ...
+def jobs(d=Depends(access.require('jobs.list', company=True))): ...
 ```
 ```ts
 // Express
 const access = new YisuiteAccess({ appSlug: 'yimport', eveUrl, clientSecret, webhookSecret, model, public: ['/health'] });
 app.use(access.routes()); app.use(access.gate());
-app.get('/jobs', access.require({ feature: 'jobs.list', workspace: req => String(req.query.company) }), handler);
+app.get('/jobs', access.require({ feature: 'jobs.list', company: true }), handler);
 ```
 
 ## Tests and the shared contract

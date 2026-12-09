@@ -36,7 +36,8 @@ export function personFromClaims(c: JWTPayload & Record<string, any>, lapsedSinc
            org_type: org.type ?? null, org_role: org.role ?? null, plan_key: plan.key ?? null,
            plan_status: plan.status ?? null, plan_lapsed_since: lapsedSince ?? null, ent: entFromClaims(c),
            // The Eve session token says acc_ver; the app token says ver (the same number).
-           acc_ver: typeof c.acc_ver === 'number' ? c.acc_ver : typeof c.ver === 'number' ? c.ver : null };
+           acc_ver: typeof c.acc_ver === 'number' ? c.acc_ver : typeof c.ver === 'number' ? c.ver : null,
+           tid: typeof c.tid === 'string' && c.tid ? c.tid : null };
 }
 
 export function lapsedSinceFromDocument(doc: any): Date | null {

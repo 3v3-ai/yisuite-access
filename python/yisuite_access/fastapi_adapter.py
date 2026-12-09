@@ -55,14 +55,15 @@ class YisuiteAccessFastAPI(AccessCore):
         """Guard a route by one feature; `writes`: it creates or changes data."""
         return self.require(feature, workspace, writes=writes)
 
-    def require(self, feature, workspace: Optional[Callable] = None, writes: Optional[bool] = None):
-        """A dependency: returns the Decision, or refuses with the standard body."""
+    def require(self, feature, workspace: Optional[Callable] = None, writes: Optional[bool] = None, company: bool = False):
+        """A dependency: returns the Decision, or refuses with the standard body. `company=True`: the route
+        works on the token's company (switch first); `workspace`: what the request names, checked against it."""
         keys = [feature] if isinstance(feature, str) else list(feature)
 
         async def dependency(request):                                      # FastAPI injects Request by annotation below
             ws = workspace(request) if workspace else None
             d: Decision = self.decide(self._person(request), keys, request.method, request.url.path, ws,
-                                      workspace_required=workspace is not None, writes=writes)
+                                      workspace_required=company or workspace is not None, writes=writes)
             if not d.allowed:
                 raise Refused(d.refusal)
             request.state.ys_decision = d
@@ -108,7 +109,8 @@ class YisuiteAccessFastAPI(AccessCore):
                 data = json.loads(raw or b'{}')
             except ValueError:
                 data = {}
-            out = self.handle_event(raw, request.headers.get('x-yisuite-signature', ''), data)
+            out = self.handle_event(raw, request.headers.get('x-yisuite-signature', ''), data,
+                                    request.headers.get('x-yisuite-event-id'))
             if out == 'unauthorized':
                 return JSONResponse({'success': False, 'error': 'Unauthorized'}, status_code=401)
             return JSONResponse({'success': True, **({'duplicate': True} if out == 'duplicate' else {})})

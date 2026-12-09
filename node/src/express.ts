@@ -3,12 +3,15 @@
 //   const access = new YisuiteAccess({ appSlug: 'yimport', eveUrl, clientSecret, webhookSecret, model, public: ['/health'] });
 //   app.use(access.routes());                     // /_yisuite/handoff, /_yisuite/events, /_yisuite/logout
 //   app.use(access.gate());                       // every other route needs a signed-in person
-//   app.get('/jobs', access.require({ feature: 'jobs.list', workspace: req => String(req.query.company) }), handler);
+//   app.get('/jobs', access.require({ feature: 'jobs.list', company: true }), handler);   // the token's company
+//   app.get('/jobs/:co', access.require({ feature: 'jobs.list', workspace: req => req.params.co }), handler);  // must be it
 //   app.post('/export', access.requireFeature('docs.bulk', { writes: true }), handler);
 //
 // Eve's answer is cached per person and org, and asked again when the token's
 // access version moves or Eve says organizations changed (grant.changed { org_ids }). When Eve
-// can't be reached, reads use the last answer; writes are refused.
+// can't be reached, reads use the last answer; writes are refused (503 ACCESS_CHECK_UNAVAILABLE).
+// Switch first: a route that needs a company works on the token's company (tid); a request
+// naming another is refused with COMPANY_NOT_CHOSEN. Only 3v3 staff may name any company.
 // A route is never open by default: it is listed in `public`, or it needs a person.
 import crypto from 'crypto';
 import express, { NextFunction, Request, RequestHandler, Response, Router } from 'express';
@@ -39,6 +42,47 @@ const readCookie = (req: Request, name: string): string | undefined => {
   return undefined;
 };
 
+/** One company of the access document, by id (public_id) or key (Yi.ncome's database name). */
+const rawWorkspace = (doc: any, key: string | null | undefined): any | null => {
+  const asked = String(key ?? '').toLowerCase();
+  if (!asked) return null;
+  return (doc?.workspaces ?? []).find((w: any) =>
+    String(w.key).toLowerCase() === asked || (w.id != null && String(w.id).toLowerCase() === asked)) ?? null;
+};
+
+const toAccess = (doc: any, w: any | null): WorkspaceAccess | null => {
+  if (!w) return null;
+  // Eve sent feature sets but none for this company: no features there, never the role's.
+  const sets = doc?.feature_sets && typeof doc.feature_sets === 'object' ? doc.feature_sets : null;
+  return { key: w.key, level: w.level ?? 'viewer', status: w.status, app_role: w.app_role, data_window: w.data_window,
+           features: sets ? (sets[w.feature_set] ?? []) : null };
+};
+
+/**
+ * The company a route works on. Switch first: the token's (tid); `asked`, what the request
+ * names, must be that same company. 3v3 staff may name any company in their document.
+ */
+export function pickWorkspace(person: Person, doc: any, asked: string | null | undefined)
+  : { ws: WorkspaceAccess | null; refusal?: Refusal } {
+  if (person.platform_role === 'platform-admin') return { ws: toAccess(doc, rawWorkspace(doc, asked || person.tid)) };
+  if (!person.tid) {
+    if (!(doc?.workspaces ?? []).length) {
+      return { ws: null, refusal: { code: R.NO_COMPANY, status: 403, message: "You don't have a company yet. Set one up at https://3v3.ai.",
+                                    nextAction: 'Set up a company at https://3v3.ai.' } };
+    }
+    return { ws: null, refusal: { code: R.COMPANY_NOT_CHOSEN, status: 403, message: 'Choose a company in Yi.Suite to start.',
+                                  nextAction: 'Choose a company in Yi.Suite.' } };
+  }
+  const mine = rawWorkspace(doc, person.tid);
+  const a = String(asked ?? '').toLowerCase();
+  if (a && (!mine || (a !== String(mine.key).toLowerCase() && a !== String(mine.id).toLowerCase()))) {
+    const name = rawWorkspace(doc, asked)?.name || 'that company';
+    return { ws: null, refusal: { code: R.COMPANY_NOT_CHOSEN, status: 403, message: `Switch to ${name} in Yi.Suite to work on it.`,
+                                  nextAction: 'Switch company in Yi.Suite.' } };
+  }
+  return { ws: toAccess(doc, mine) };
+}
+
 export class YisuiteAccess {
   private verifier: Verifier;
   private client: EveClientLike;
@@ -46,6 +90,8 @@ export class YisuiteAccess {
   private docs = new Map<string, { at: number; doc: any }>();
   private docTtl: number; private staleOk: number;
   private tally = new Map<string, number>();
+  /** user.deactivated: their tokens still verify for up to 15 minutes; refused meanwhile. */
+  private deactivated = new Map<number, number>();
 
   constructor(private o: Options) {
     this.verifier = o.verifier ?? remoteVerifier(o.appSlug, `${o.eveUrl.replace(/\/$/, '')}/.well-known/jwks.json`, o.issuer ?? DEFAULT_ISSUER);
@@ -89,6 +135,8 @@ export class YisuiteAccess {
     let person: Person | null = null;
     if (token) {
       try { person = personFromClaims(await this.verifier.verify(token) as any); } catch { person = null; }
+      const off = person ? this.deactivated.get(person.user_id) : undefined;
+      if (off !== undefined && Date.now() - off < 20 * 60_000) person = null;
     }
     req.ysPerson = person;
     return person;
@@ -118,22 +166,26 @@ export class YisuiteAccess {
     let doc: any; let ws: WorkspaceAccess | null = null;
     try {
       doc = (await this.document(person, writes ?? this.o.model.isWrite(req.method, req.path))) ?? {};
-      // A company is named by its id (public_id) or its key (Yi.ncome's database name).
-      const asked = String(workspaceKey ?? '').toLowerCase();
-      const found = (doc.workspaces ?? []).find((w: any) =>
-        String(w.key).toLowerCase() === asked || (w.id != null && String(w.id).toLowerCase() === asked));
-      // Eve sent feature sets but none for this company: no features there, never the role's.
-      const sets = doc.feature_sets && typeof doc.feature_sets === 'object' ? doc.feature_sets : null;
-      ws = workspaceKey && found ? { key: found.key, level: found.level ?? 'viewer', status: found.status, app_role: found.app_role,
-                                     data_window: found.data_window, features: sets ? (sets[found.feature_set] ?? []) : null } : null;
     } catch {
-      return { allowed: false, code: R.NO_CALLER, role: null, level: null,
-               refusal: { code: R.NO_CALLER, status: 503, message: 'Access could not be checked right now.', nextAction: 'Try again shortly.' } };
+      const refusal = { code: R.ACCESS_CHECK_UNAVAILABLE, status: 503,
+                        message: "Couldn't check your access, please try again in a minute.", nextAction: 'Try again in a minute.' };
+      return { allowed: false, code: refusal.code, role: null, level: null, refusal };
+    }
+    if (workspaceRequired) {
+      const picked = pickWorkspace(person, doc, workspaceKey);
+      if (picked.refusal) {
+        const d: Decision = { allowed: false, code: picked.refusal.code, role: null, level: null, refusal: picked.refusal };
+        this.count(person, featureKeys, d);
+        return d;
+      }
+      ws = picked.ws;
+    } else {
+      ws = toAccess(doc, rawWorkspace(doc, workspaceKey));
     }
     let d = decide({ ...person, plan_lapsed_since: lapsedSinceFromDocument(doc) }, ws, featureKeys, method, req.path,
                    this.o.model, { workspaceRequired, subscribeUrl: this.o.subscribeUrl });
-    if (d.code === R.PLAN_FEATURE && workspaceKey && d.refusal) {
-      d = { ...d, refusal: { ...d.refusal, extra: { ...(d.refusal.extra ?? {}), can_buy: await this.canBuy(person.user_id, workspaceKey) } } };
+    if (d.code === R.PLAN_FEATURE && ws && d.refusal) {
+      d = { ...d, refusal: { ...d.refusal, extra: { ...(d.refusal.extra ?? {}), can_buy: await this.canBuy(person.user_id, ws.key) } } };
     }
     this.count(person, featureKeys, d);
     return d;
@@ -160,11 +212,17 @@ export class YisuiteAccess {
     };
   }
 
-  require(opts: { feature: string | string[]; workspace?: (req: Request) => string | null | undefined; writes?: boolean })
+  /**
+   * `company: true`: the route works on a company, the token's (switch first). `workspace`: what
+   * the request names; it must be the token's company (only 3v3 staff may name another).
+   */
+  require(opts: { feature: string | string[]; workspace?: (req: Request) => string | null | undefined; writes?: boolean;
+                  company?: boolean })
     : RequestHandler {
     const keys = Array.isArray(opts.feature) ? opts.feature : [opts.feature];
     return async (req, res, next) => {
-      const d = await this.decideFor(req, keys, opts.workspace ? opts.workspace(req) : null, !!opts.workspace, opts.writes);
+      const d = await this.decideFor(req, keys, opts.workspace ? opts.workspace(req) : null,
+                                     !!opts.company || !!opts.workspace, opts.writes);
       if (!d.allowed) return this.refuse(req, res, d.refusal!);
       req.ysDecision = d;
       next();
@@ -175,7 +233,8 @@ export class YisuiteAccess {
    * Guard a route by one feature. `writes`: the route creates or changes data, so
    * a feature the company lost (read-only) refuses it, and so does Eve being down.
    */
-  requireFeature(feature: string, opts: { writes?: boolean; workspace?: (req: Request) => string | null | undefined } = {})
+  requireFeature(feature: string, opts: { writes?: boolean; workspace?: (req: Request) => string | null | undefined;
+                                         company?: boolean } = {})
     : RequestHandler {
     return this.require({ feature, ...opts });
   }
@@ -210,7 +269,17 @@ export class YisuiteAccess {
       }
       let data: any = {};
       try { data = JSON.parse(body.toString('utf8')); } catch { /* an empty or odd body is still acknowledged once */ }
-      if (!this.dedupe.firstTime(data.id)) return res.json({ success: true, duplicate: true });
+      if (!this.dedupe.firstTime((req.headers['x-yisuite-event-id'] as string | undefined) ?? data.id)) {
+        return res.json({ success: true, duplicate: true });
+      }
+      if ((data.topic ?? data.type) === 'user.deactivated') {
+        const uid = data.payload?.user_id;
+        if (Number.isInteger(uid)) {
+          this.deactivated.set(uid, Date.now());
+          for (const k of [...this.docs.keys()]) if (k.split(':')[0] === String(uid)) this.docs.delete(k);
+        }
+        return res.json({ success: true });
+      }
       // Access belongs to organizations: an event naming them (payload.org_ids) drops just
       // their answers; one naming none, everyone's.
       const raw: unknown[] = Array.isArray(data.payload?.org_ids) ? data.payload.org_ids : [];

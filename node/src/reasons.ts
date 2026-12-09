@@ -12,6 +12,10 @@ export const NO_WORKSPACE_ACCESS = 'NO_WORKSPACE_ACCESS';
 export const WORKSPACE_READ_ONLY = 'WORKSPACE_READ_ONLY';
 export const WORKSPACE_UNAVAILABLE = 'WORKSPACE_UNAVAILABLE';
 export const FEATURE_ACCESS_DENIED = 'FEATURE_ACCESS_DENIED';
+// Switch first: an app works only on the company in the token (tid).
+export const COMPANY_NOT_CHOSEN = 'COMPANY_NOT_CHOSEN';
+export const NO_COMPANY = 'NO_COMPANY';
+export const ACCESS_CHECK_UNAVAILABLE = 'ACCESS_CHECK_UNAVAILABLE';
 
 export const unknown = (thing: string): string =>
   'UNKNOWN_' + thing.replace(/[^A-Za-z0-9]/g, '_').toUpperCase();
